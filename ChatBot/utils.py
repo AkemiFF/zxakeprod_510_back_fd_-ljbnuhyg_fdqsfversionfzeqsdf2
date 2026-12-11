@@ -1,208 +1,71 @@
-import time
+import json
+from decimal import Decimal
 
-import requests
-from Accounts.models import *
-from ChatBot.assistant import DatabaseAssistant
-from ChatBot.helpers import get_model_structure
-from django.apps import apps
 from django.conf import settings
-from django.db.models import Field
-from django.http import JsonResponse
-from Hebergement.models import *
+from django.db.models import DecimalField, ExpressionWrapper, F, Value
+from Hebergement.models import HebergementChambre
 from openai import OpenAI
-from rest_framework import status
 from rest_framework.decorators import api_view, permission_classes
 from rest_framework.permissions import AllowAny
 from rest_framework.response import Response
-from TourOperateur.models import *
 
-api_key = settings.OPENAI_API_KEY
-# assistant = DatabaseAssistant()
+# Only public catalogue searches are permitted; no model or field names from the LLM.
+SORTS = {"price_asc": "public_price", "price_desc": "-public_price", "name": "nom_chambre"}
 
+def parse_search(raw):
+    if not isinstance(raw, str) or len(raw) > 4096:
+        raise ValueError("Invalid search")
+    data = json.loads(raw)
+    if not isinstance(data, dict) or set(data) - {"city", "hotel", "sort", "limit"}:
+        raise ValueError("Unsupported search")
+    for key in ("city", "hotel"):
+        if key in data and (not isinstance(data[key], str) or len(data[key]) > 100):
+            raise ValueError("Invalid filter")
+    sort = data.get("sort", "name")
+    limit = data.get("limit", 10)
+    if not isinstance(sort, str) or sort not in SORTS or type(limit) is not int or not 1 <= limit <= 20:
+        raise ValueError("Invalid sort or limit")
+    return data
 
-table_structure = get_model_structure()
-
-
-def generate_django_query_with_gpt3(question, table_structure):
-    client = OpenAI(api_key=api_key)
-
-    prompt = (
-        f"Voici la structure simplifiée des modèles Django pour la base de données : {table_structure}\n\n"
-        f"Question : {question}\n\n"
-        f"Répondez avec l'expression Django QuerySet appropriée pour obtenir les résultats souhaités. "
-        f"Ne fournissez aucune explication, juste le code du QuerySet. "
-        f"Assurez-vous que la requête est valide et utilise correctement les champs et relations des modèles Django."
-    )
-
-    response = client.completions.create(
-        model="gpt-3.5-turbo-instruct",
-        prompt=prompt,
-        max_tokens=250,
-        temperature=0.7,
-    )
-
-    django_query = response.choices[0].text
-    print(django_query)
-    return django_query
-
-
-try:
-    client = OpenAI(api_key=api_key)
-    th = client.beta.threads.create()
-except:
-    client = None
-    th = None
-
-
-def generate_django_query_assistant(question, table_structure, thread):
-
-    # Prepare the prompt with table structure and question
-    prompt = f"""    
-    Question: {question}
-       Respond with the appropriate Django QuerySet expression to obtain the desired results. Do not provide any explanation, just the QuerySet code.
-    Ensure that the query is valid and correctly uses the fields and relationships from the Django models.
-    """
-
-    try:
-        client = OpenAI(api_key=api_key)
-        if settings.N_RUN == 0:
-
-            settings.N_RUN += 1
-
-            contenue = f"""Voici la structure simplifiée des modèles Django pour la base de données : {table_structure}"""
-
-            client.beta.threads.messages.create(
-                thread_id=thread.id,
-                role="assistant",
-                content=contenue,
-            )
-
-        client.beta.threads.messages.create(
-            thread_id=thread.id, role="user", content=prompt
-        )
-
-        # Run the assistant with the provided prompt
-        run = client.beta.threads.runs.create(
-            thread_id=thread.id,
-            assistant_id="asst_McczzwmE7mve0zwkKwLeOUzu",
-            model="gpt-3.5-turbo",
-            temperature=0.7,
-        )
-
-        # Poll for the status of the run
-        run_status = run.status
-        while run_status in ["queued", "running"]:
-            time.sleep(2)
-            run = client.beta.threads.runs.retrieve(thread_id=thread.id, run_id=run.id)
-            run_status = run.status
-
-        # Check if the run completed successfully
-        if run_status == "completed":
-            messages = client.beta.threads.messages.list(thread_id=thread.id)
-            assistant_response = None
-            for msg in messages:
-                if msg.role == "assistant":
-                    assistant_response = msg.content[0].text.value
-                    break
-
-            if assistant_response:
-                return assistant_response
-            else:
-                return Response(
-                    {"error": "No response from the assistant"},
-                    status=status.HTTP_500_INTERNAL_SERVER_ERROR,
-                )
-        else:
-            return Response(
-                {"error": "The run did not complete successfully"},
-                status=status.HTTP_500_INTERNAL_SERVER_ERROR,
-            )
-
-    except Exception as e:
-        return Response({"error": str(e)}, status=status.HTTP_500_INTERNAL_SERVER_ERROR)
-
-
-def execute_and_display_query(django_query):
-    try:
-        if not isinstance(django_query, str):
-            raise ValueError(
-                "La requête générée n'est pas une chaîne de caractères valide."
-            )
-
-        query_result = eval(django_query)
-
-        if hasattr(query_result, "values"):
-            results = list(query_result.values())
-        elif hasattr(query_result, "__dict__"):
-            results = [query_result.__dict__]
-        else:
-            raise ValueError(
-                "La requête générée ne renvoie pas un objet QuerySet ou un modèle valide."
-            )
-
-        results = [
-            {k: v for k, v in result.items() if k != "_state"} for result in results
-        ]
-
-        return results
-
-    except Exception as e:
-        print(f"Error executing Django query: {e}")
-        return {"error": str(e)}
-
-
-def get_user_request(message):
-    try:
-        # sql_query = generate_django_query_with_gpt3(message, table_structure)
-        sql_query = generate_django_query_assistant(message, table_structure, th)
-        result = execute_and_display_query(sql_query)
-        if isinstance(result, dict) and "error" in result:
-            return result
-        return result
-    except Exception as e:
-        return {"error": str(e)}
-
-
-# def get_user_request(message):
-#     try:
-#         result = execute_and_display_query(sql_query)
-#         if isinstance(result, dict) and "error" in result:
-#             return result
-#         return result
-#     except Exception as e:
-#         return {"error": str(e)}
-
+def execute_and_display_query(raw):
+    data = parse_search(raw)
+    rooms = HebergementChambre.objects.filter(
+        hebergement__autorisation=True, hebergement__delete=False,
+        disponible_chambre__gt=0,
+    ).annotate(public_price=ExpressionWrapper(
+        F("prix_nuit_chambre") * (Value(Decimal("1")) + F("hebergement__taux_commission") / Value(Decimal("100"))),
+        output_field=DecimalField(max_digits=12, decimal_places=2),
+    ))
+    if data.get("city"):
+        rooms = rooms.filter(hebergement__localisation__ville__icontains=data["city"])
+    if data.get("hotel"):
+        rooms = rooms.filter(hebergement__nom_hebergement__icontains=data["hotel"])
+    rows = rooms.order_by(SORTS[data.get("sort", "name")], "pk").values(
+        "nom_chambre", "hebergement__nom_hebergement", "hebergement__localisation__ville",
+        "capacite", "public_price",
+    )[:data.get("limit", 10)]
+    return list(rows)
 
 def get_data_by_request(question):
-    result = get_user_request(question)
-    return result
-
+    if not isinstance(question, str) or not question.strip() or len(question) > 2000:
+        return {"error": "Invalid question"}
+    try:
+        client = OpenAI(api_key=settings.OPENAI_API_KEY, timeout=15, max_retries=0)
+        response = client.chat.completions.create(
+            model="gpt-3.5-turbo",
+            response_format={"type": "json_object"},
+            messages=[
+                {"role": "system", "content": "Convert the request to a JSON object for a public room catalogue search only. Optional keys: city (string), hotel (string), sort (price_asc, price_desc, name), limit (integer 1-20). Never return code, SQL, other fields, or private data. For unsupported questions return an object with an unsupported key so it is rejected."},
+                {"role": "user", "content": question},
+            ],
+            temperature=0, max_tokens=200,
+        )
+        return execute_and_display_query(response.choices[0].message.content)
+    except Exception:
+        return {"error": "Search unavailable or unsupported"}
 
 @api_view(["POST"])
 @permission_classes([AllowAny])
 def test_database(request):
-    question = "quel est la chambre d'une hébergement le plus chère de votre site?"
-    response = get_data_by_request(question)
-    return Response({"response": response})
-
-
-{"message": "quel est la chambre d'une hébergement le plus chère de votre site?"}
-
-
-def generate_sql_query_with_gpt3(question, table_structure):
-    client = OpenAI(api_key=api_key)
-    prompt = (
-        f"Voici la structure des tables de la base de données: {table_structure}\n"
-        f"Question: {question}\n"
-        f"Répondez avec la requête SQL appropriée pour obtenir les résultats souhaités."
-    )
-
-    response = client.completions.create(
-        model="gpt-3.5-turbo-instruct",
-        prompt=prompt,
-        max_tokens=120,
-        temperature=0.5,
-    )
-
-    sql_query = response.choices[0].text
-    return sql_query
+    question = "Quelle est la chambre la plus chère du site ?"
+    return Response({"response": get_data_by_request(question)})

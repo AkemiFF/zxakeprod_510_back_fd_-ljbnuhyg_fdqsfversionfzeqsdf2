@@ -23,7 +23,7 @@ DEBUG = config("DEBUG", default=False, cast=bool)
 
 # See https://docs.djangoproject.com/en/5.0/howto/deployment/checklist/
 
-SECRET_KEY = "django-insecure-bny-#1=2sz=nsz&(m1fjw&kjy0=33p-i09nowjwf+n8wev-!z9"
+SECRET_KEY = config("SECRET_KEY")
 
 
 ALLOWED_HOSTS = ["*"]

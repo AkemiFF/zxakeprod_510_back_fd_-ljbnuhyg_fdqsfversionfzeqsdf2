@@ -13,5 +13,5 @@ env_variables:
   DJANGO_SETTINGS_MODULE: "ReservationHotel.settings"
   DB_NAME: "aftrip"
   DB_USER: "postgres"
-  DB_PASSWORD: "H{S[jcJ7(x50LD2N"
+  # Supply DB_PASS securely in the deployment configuration (never commit it).
   DB_HOST: "/cloudsql/impactful-post-428514-j8:us-central1:aftrip-db"

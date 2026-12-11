@@ -37,7 +37,7 @@ def chatbot(request):
         chatbot_response = response.choices[0].message.content
         return Response({"response": chatbot_response})
     except Exception as e:
-        return Response({"error": str(e)}, status=status.HTTP_500_INTERNAL_SERVER_ERROR)
+        return Response({"error": "Service unavailable"}, status=status.HTTP_500_INTERNAL_SERVER_ERROR)
 
 
 def chat_message_query(user_message, data_gets_by_user_query):
@@ -45,7 +45,7 @@ def chat_message_query(user_message, data_gets_by_user_query):
 
     try:
         thread = client.beta.threads.create()
-        print(data_gets_by_user_query)
+
         contenue = f"""voici les données en temps réel obtenues nécéssaite au requete de l'utilisateur : {data_gets_by_user_query}"""
 
         client.beta.threads.messages.create(
@@ -88,7 +88,7 @@ def chat_message_query(user_message, data_gets_by_user_query):
             return {"error": "The run did not complete successfully"}
 
     except Exception as e:
-        return {"error": str(e)}
+        return {"error": "Service unavailable"}
 
 
 @api_view(["POST"])
@@ -101,6 +101,8 @@ def test_chatbot_2(request):
             {"error": "No message provided"}, status=status.HTTP_400_BAD_REQUEST
         )
     data_gets_by_user_query = get_data_by_request(user_message)
+    if isinstance(data_gets_by_user_query, dict) and "error" in data_gets_by_user_query:
+        return Response(data_gets_by_user_query, status=status.HTTP_400_BAD_REQUEST)
     result = chat_message_query(user_message, data_gets_by_user_query)
 
     if "error" in result:
@@ -165,4 +167,4 @@ def test_chatbot(request):
             )
 
     except Exception as e:
-        return Response({"error": str(e)}, status=status.HTTP_500_INTERNAL_SERVER_ERROR)
+        return Response({"error": "Service unavailable"}, status=status.HTTP_500_INTERNAL_SERVER_ERROR)
